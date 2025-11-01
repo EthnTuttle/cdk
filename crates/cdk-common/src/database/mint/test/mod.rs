@@ -241,7 +241,8 @@ macro_rules! mint_db_test {
             add_melt_request_unique_blinded_messages,
             reject_melt_duplicate_blinded_signature,
             reject_duplicate_blinded_message_db_constraint,
-            cleanup_melt_request_after_processing
+            cleanup_melt_request_after_processing,
+            get_mint_quotes_by_pubkey
         );
     };
     ($make_db_fn:ident, $($name:ident),+ $(,)?) => {
