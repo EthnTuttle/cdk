@@ -17,3 +17,4 @@ Cargo.lock
 mutants.out/
 mutants-*.log
 .mutants.lock
+logs/
