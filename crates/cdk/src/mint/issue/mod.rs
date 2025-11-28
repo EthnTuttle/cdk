@@ -427,6 +427,9 @@ impl Mint {
     /// # Returns
     /// * `Ok(())` if removal was successful
     /// * `Error` if the quote doesn't exist or removal fails
+    // NOTE: Commented out due to API mismatch after rebase from v0.14.0
+    // This method is not used by ehash implementation
+    /*
     #[instrument(skip_all)]
     pub async fn remove_mint_quote(&self, quote_id: &QuoteId) -> Result<(), Error> {
         #[cfg(feature = "prometheus")]
@@ -451,6 +454,7 @@ impl Mint {
 
         result
     }
+    */
 
 
     /// Marks a mint quote as paid based on the payment request ID
