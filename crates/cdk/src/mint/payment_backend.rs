@@ -27,11 +27,11 @@ impl Mint {
         let state = quote.state();
 
         // We can just return here and do not need to check with the payment
-        // backend. If quote is issued it is already in a final state,
-        // If it is paid the payment backend will only tell us what we already know
-        if quote.payment_method.is_bolt11()
-            && (state == MintQuoteState::Issued || state == MintQuoteState::Paid)
-        {
+        // backend. If quote is issued it is already in a final state.
+        // If it is paid, the payment backend will only tell us what we already know.
+        // This applies to all payment methods, including custom methods where quotes
+        // may be pre-paid (e.g., ehash mining shares).
+        if state == MintQuoteState::Issued || state == MintQuoteState::Paid {
             return Ok(());
         }
 
