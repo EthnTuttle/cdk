@@ -4,7 +4,7 @@ use std::str::FromStr;
 use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::response::{Html, Response};
+use axum::response::{Html, Json, Response};
 use axum::Extension;
 use ldk_node::bitcoin::Address;
 use maud::html;
@@ -17,6 +17,69 @@ use crate::web::templates::{
     error_message, form_card, format_sats_as_btc, info_card, is_node_running, layout_with_status,
     success_message,
 };
+
+/// JSON response for wallet address API.
+#[derive(Serialize)]
+pub struct AddressResponse {
+    pub address: String,
+}
+
+/// JSON response for wallet balance API.
+#[derive(Serialize)]
+pub struct BalanceResponse {
+    pub total_onchain_balance_sats: u64,
+    pub spendable_onchain_balance_sats: u64,
+    pub total_lightning_balance_sats: u64,
+}
+
+/// JSON response for node status API.
+#[derive(Serialize)]
+pub struct StatusResponse {
+    pub is_running: bool,
+    pub block_height: u32,
+    pub block_hash: String,
+    pub latest_onchain_wallet_sync_timestamp: Option<u64>,
+    pub latest_lightning_wallet_sync_timestamp: Option<u64>,
+}
+
+/// JSON API endpoint to get wallet balance.
+pub async fn api_get_balance(State(state): State<AppState>) -> Json<BalanceResponse> {
+    let balances = state.node.inner.list_balances();
+    Json(BalanceResponse {
+        total_onchain_balance_sats: balances.total_onchain_balance_sats,
+        spendable_onchain_balance_sats: balances.spendable_onchain_balance_sats,
+        total_lightning_balance_sats: balances.total_lightning_balance_sats,
+    })
+}
+
+/// JSON API endpoint to get node status including sync info.
+pub async fn api_get_status(State(state): State<AppState>) -> Json<StatusResponse> {
+    let status = state.node.inner.status();
+    Json(StatusResponse {
+        is_running: status.is_running,
+        block_height: status.current_best_block.height,
+        block_hash: status.current_best_block.block_hash.to_string(),
+        latest_onchain_wallet_sync_timestamp: status.latest_onchain_wallet_sync_timestamp,
+        latest_lightning_wallet_sync_timestamp: status.latest_lightning_wallet_sync_timestamp,
+    })
+}
+
+/// JSON API endpoint to get a new on-chain address.
+pub async fn api_get_address(State(state): State<AppState>) -> Result<Json<AddressResponse>, StatusCode> {
+    let address = state
+        .node
+        .inner
+        .onchain_payment()
+        .new_address()
+        .map_err(|e| {
+            tracing::error!("Failed to generate address: {}", e);
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+
+    Ok(Json(AddressResponse {
+        address: address.to_string(),
+    }))
+}
 
 #[derive(Deserialize, Serialize)]
 pub struct SendOnchainActionForm {
