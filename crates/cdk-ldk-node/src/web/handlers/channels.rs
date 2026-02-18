@@ -4,13 +4,13 @@ use std::str::FromStr;
 use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::response::{Html, Response};
+use axum::response::{Html, Json, Response};
 use axum::Form;
 use ldk_node::bitcoin::secp256k1::PublicKey;
 use ldk_node::lightning::ln::msgs::SocketAddress;
 use ldk_node::UserChannelId;
 use maud::html;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::web::handlers::utils::deserialize_optional_u64;
 use crate::web::handlers::AppState;
@@ -18,6 +18,167 @@ use crate::web::templates::{
     error_message, form_card, format_sats_as_btc, info_card, is_node_running, layout_with_status,
     success_message,
 };
+
+// ============ JSON API Types ============
+
+/// Request body for connecting to a peer.
+#[derive(Deserialize)]
+pub struct ApiConnectPeerRequest {
+    /// Peer address in format "pubkey@host:port"
+    pub peer: String,
+}
+
+/// Response for peer connection.
+#[derive(Serialize)]
+pub struct ApiConnectPeerResponse {
+    pub success: bool,
+    pub node_id: String,
+}
+
+/// Request body for opening a channel.
+#[derive(Deserialize)]
+pub struct ApiOpenChannelRequest {
+    pub node_id: String,
+    pub amount_sats: u64,
+    #[serde(default)]
+    pub push_msat: Option<u64>,
+}
+
+/// Response for channel opening.
+#[derive(Serialize)]
+pub struct ApiOpenChannelResponse {
+    pub success: bool,
+    pub user_channel_id: String,
+}
+
+/// Channel info for API response.
+#[derive(Serialize)]
+pub struct ApiChannelInfo {
+    pub channel_id: String,
+    pub user_channel_id: String,
+    pub counterparty_node_id: String,
+    pub channel_value_sats: u64,
+    pub outbound_capacity_msat: u64,
+    pub inbound_capacity_msat: u64,
+    pub is_usable: bool,
+    pub is_channel_ready: bool,
+}
+
+/// Response for listing channels.
+#[derive(Serialize)]
+pub struct ApiListChannelsResponse {
+    pub channels: Vec<ApiChannelInfo>,
+}
+
+/// Error response for API endpoints.
+#[derive(Serialize)]
+pub struct ApiErrorResponse {
+    pub error: String,
+}
+
+// ============ JSON API Endpoints ============
+
+/// Parse a peer address string in format "pubkey@host:port"
+fn parse_peer_address(peer: &str) -> Result<(PublicKey, SocketAddress), String> {
+    let parts: Vec<&str> = peer.split('@').collect();
+    if parts.len() != 2 {
+        return Err("Invalid peer format. Expected: pubkey@host:port".to_string());
+    }
+
+    let pubkey = PublicKey::from_str(parts[0])
+        .map_err(|e| format!("Invalid public key: {}", e))?;
+    
+    let socket_addr = SocketAddress::from_str(parts[1])
+        .map_err(|e| format!("Invalid socket address: {}", e))?;
+
+    Ok((pubkey, socket_addr))
+}
+
+/// JSON API endpoint to connect to a peer.
+pub async fn api_connect_peer(
+    State(state): State<AppState>,
+    Json(req): Json<ApiConnectPeerRequest>,
+) -> Result<Json<ApiConnectPeerResponse>, (StatusCode, Json<ApiErrorResponse>)> {
+    let (pubkey, socket_addr) = parse_peer_address(&req.peer)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(ApiErrorResponse { error: e })))?;
+
+    state.node.inner.connect(pubkey, socket_addr, true)
+        .map_err(|e| {
+            tracing::error!("API: Failed to connect to peer {}: {}", pubkey, e);
+            (StatusCode::INTERNAL_SERVER_ERROR, Json(ApiErrorResponse { 
+                error: format!("Failed to connect: {}", e) 
+            }))
+        })?;
+
+    tracing::info!("API: Connected to peer {}", pubkey);
+    Ok(Json(ApiConnectPeerResponse {
+        success: true,
+        node_id: pubkey.to_string(),
+    }))
+}
+
+/// JSON API endpoint to open a channel.
+pub async fn api_open_channel(
+    State(state): State<AppState>,
+    Json(req): Json<ApiOpenChannelRequest>,
+) -> Result<Json<ApiOpenChannelResponse>, (StatusCode, Json<ApiErrorResponse>)> {
+    let pubkey = PublicKey::from_str(&req.node_id)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(ApiErrorResponse { 
+            error: format!("Invalid node_id: {}", e) 
+        })))?;
+
+    // Get peer's address from connected peers
+    let peers = state.node.inner.list_peers();
+    let peer_info = peers.iter().find(|p| p.node_id == pubkey)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, Json(ApiErrorResponse {
+            error: "Peer not connected. Connect first using /api/peers/connect".to_string()
+        })))?;
+
+    let socket_addr = peer_info.address.clone();
+
+    let user_channel_id = state.node.inner.open_announced_channel(
+        pubkey,
+        socket_addr,
+        req.amount_sats,
+        req.push_msat,
+        None,
+    ).map_err(|e| {
+        tracing::error!("API: Failed to open channel to {}: {}", pubkey, e);
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(ApiErrorResponse {
+            error: format!("Failed to open channel: {}", e)
+        }))
+    })?;
+
+    tracing::info!("API: Opened channel {} to {}", user_channel_id.0, pubkey);
+    Ok(Json(ApiOpenChannelResponse {
+        success: true,
+        user_channel_id: user_channel_id.0.to_string(),
+    }))
+}
+
+/// JSON API endpoint to list channels.
+pub async fn api_list_channels(
+    State(state): State<AppState>,
+) -> Json<ApiListChannelsResponse> {
+    let channels = state.node.inner.list_channels();
+    
+    let channel_infos: Vec<ApiChannelInfo> = channels.iter().map(|c| {
+        ApiChannelInfo {
+            channel_id: c.channel_id.to_string(),
+            user_channel_id: c.user_channel_id.0.to_string(),
+            counterparty_node_id: c.counterparty_node_id.to_string(),
+            channel_value_sats: c.channel_value_sats,
+            outbound_capacity_msat: c.outbound_capacity_msat,
+            inbound_capacity_msat: c.inbound_capacity_msat,
+            is_usable: c.is_usable,
+            is_channel_ready: c.is_channel_ready,
+        }
+    }).collect();
+
+    Json(ApiListChannelsResponse { channels: channel_infos })
+}
+
+// ============ HTML Form Types ============
 
 #[derive(Deserialize)]
 pub struct OpenChannelForm {
