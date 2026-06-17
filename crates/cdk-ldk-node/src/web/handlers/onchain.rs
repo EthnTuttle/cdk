@@ -35,6 +35,7 @@ pub struct BalanceResponse {
 /// JSON response for node status API.
 #[derive(Serialize)]
 pub struct StatusResponse {
+    pub node_id: String,
     pub is_running: bool,
     pub block_height: u32,
     pub block_hash: String,
@@ -55,7 +56,9 @@ pub async fn api_get_balance(State(state): State<AppState>) -> Json<BalanceRespo
 /// JSON API endpoint to get node status including sync info.
 pub async fn api_get_status(State(state): State<AppState>) -> Json<StatusResponse> {
     let status = state.node.inner.status();
+    let node_id = state.node.inner.node_id().to_string();
     Json(StatusResponse {
+        node_id,
         is_running: status.is_running,
         block_height: status.current_best_block.height,
         block_hash: status.current_best_block.block_hash.to_string(),
