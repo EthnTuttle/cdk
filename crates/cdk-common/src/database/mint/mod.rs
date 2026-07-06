@@ -126,8 +126,12 @@ pub struct LockedMeltQuotes {
 /// KeysDatabaseWriter
 #[async_trait]
 pub trait KeysDatabaseTransaction<'a, Error>: DbTransactionFinalizer<Err = Error> {
-    /// Add Active Keyset
+    /// Add Active Keyset (deactivates all others for the unit)
     async fn set_active_keyset(&mut self, unit: CurrencyUnit, id: Id) -> Result<(), Error>;
+
+    /// Activate a keyset without deactivating others.
+    /// Used for multi-keyset-per-unit scenarios (e.g. tranche keysets).
+    async fn activate_keyset(&mut self, id: Id) -> Result<(), Error>;
 
     /// Add [`MintKeySetInfo`]
     async fn add_keyset_info(&mut self, keyset: MintKeySetInfo) -> Result<(), Error>;
