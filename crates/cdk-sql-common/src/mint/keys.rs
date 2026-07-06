@@ -198,6 +198,19 @@ where
         Ok(())
     }
 
+    async fn activate_keyset(&mut self, id: Id) -> Result<(), Error> {
+        query(r#"UPDATE keyset SET active=TRUE WHERE id = :id"#)?
+            .bind("id", id.to_string())
+            .execute(&self.inner)
+            .await?;
+
+        // Reactivation is a keyset change: bump the epoch so the signatory and
+        // peers reload their in-memory keyset snapshot.
+        self.bump_keyset_epoch().await?;
+
+        Ok(())
+    }
+
     async fn next_derivation_index(&mut self, unit: &CurrencyUnit) -> Result<u32, Error> {
         // No lock here: the transaction already holds the global keyset advisory
         // lock (taken in `begin_transaction`), so all keyset transactions
