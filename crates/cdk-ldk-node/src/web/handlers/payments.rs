@@ -3,14 +3,14 @@ use std::str::FromStr;
 use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::response::{Html, Response};
+use axum::response::{Html, Json, Response};
 use axum::Extension;
 use cdk_common::util::hex;
 use ldk_node::lightning::offers::offer::Offer;
 use ldk_node::lightning_invoice::Bolt11Invoice;
 use ldk_node::payment::{PaymentDirection, PaymentKind, PaymentStatus};
 use maud::html;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::web::csrf::{csrf_input, CsrfForm, CsrfToken};
 use crate::web::handlers::utils::{deserialize_optional_u64, get_paginated_payments_streaming};
@@ -27,6 +27,152 @@ pub struct PaymentsQuery {
     filter: Option<String>,
     page: Option<u32>,
     per_page: Option<u32>,
+}
+
+// ============ JSON API Types ============
+
+/// Query params for the payments JSON API.
+#[derive(Deserialize)]
+pub struct ApiPaymentsQuery {
+    pub page: Option<u32>,
+    pub per_page: Option<u32>,
+    /// Direction filter: "all" (default), "incoming", or "outgoing".
+    pub filter: Option<String>,
+}
+
+/// A single payment entry for the JSON API.
+#[derive(Serialize)]
+pub struct ApiPaymentInfo {
+    /// Payment id (hex-encoded); for on-chain payments this is the payment id.
+    pub id: String,
+    /// Payment hash / txid when available (depends on payment kind).
+    pub payment_hash: Option<String>,
+    /// "inbound" or "outbound".
+    pub direction: String,
+    /// Amount in millisatoshis (None for variable-amount payments not yet received).
+    pub amount_msat: Option<u64>,
+    /// Amount in satoshis (derived from amount_msat, truncated).
+    pub amount_sats: Option<u64>,
+    /// Fee paid in millisatoshis, if known.
+    pub fee_paid_msat: Option<u64>,
+    /// "succeeded", "failed", or "pending".
+    pub status: String,
+    /// Seconds since UNIX epoch when this entry was last updated.
+    pub timestamp: u64,
+}
+
+/// Response for the payments JSON API.
+#[derive(Serialize)]
+pub struct ApiPaymentsResponse {
+    pub payments: Vec<ApiPaymentInfo>,
+    pub total_count: u64,
+}
+
+/// Response for the payments summary JSON API.
+#[derive(Serialize)]
+pub struct ApiPaymentsSummaryResponse {
+    pub total_sent_sats: u64,
+    pub total_received_sats: u64,
+    pub count: u64,
+}
+
+fn direction_to_str(direction: PaymentDirection) -> &'static str {
+    match direction {
+        PaymentDirection::Inbound => "inbound",
+        PaymentDirection::Outbound => "outbound",
+    }
+}
+
+fn status_to_str(status: PaymentStatus) -> &'static str {
+    match status {
+        PaymentStatus::Succeeded => "succeeded",
+        PaymentStatus::Failed => "failed",
+        PaymentStatus::Pending => "pending",
+    }
+}
+
+/// Extract a payment hash / txid string from a payment's kind, when available.
+fn payment_hash_from_kind(kind: &PaymentKind) -> Option<String> {
+    match kind {
+        PaymentKind::Bolt11 { hash, .. } => Some(hash.to_string()),
+        PaymentKind::Bolt11Jit { hash, .. } => Some(hash.to_string()),
+        PaymentKind::Bolt12Offer { hash, .. } => hash.map(|h| h.to_string()),
+        PaymentKind::Bolt12Refund { hash, .. } => hash.map(|h| h.to_string()),
+        PaymentKind::Spontaneous { hash, .. } => Some(hash.to_string()),
+        PaymentKind::Onchain { txid, .. } => Some(txid.to_string()),
+    }
+}
+
+/// JSON API endpoint to list paginated payments (newest first).
+pub async fn api_list_payments(
+    State(state): State<AppState>,
+    query: Query<ApiPaymentsQuery>,
+) -> Json<ApiPaymentsResponse> {
+    let page = query.page.unwrap_or(1).max(1) as usize;
+    // Clamp per_page like the HTML handler to avoid an unbounded offset overflow.
+    let per_page = (query.per_page.unwrap_or(25).max(1) as usize).min(100);
+    // Only "incoming"/"outgoing" are recognized filters; anything else = all.
+    let filter = match query.filter.as_deref() {
+        Some("incoming") => "incoming",
+        Some("outgoing") => "outgoing",
+        _ => "all",
+    };
+    let skip = (page - 1).saturating_mul(per_page);
+
+    let (page_payments, total_count) =
+        get_paginated_payments_streaming(&state.node.inner, filter, skip, per_page);
+
+    let payments: Vec<ApiPaymentInfo> = page_payments
+        .iter()
+        .map(|p| ApiPaymentInfo {
+            id: hex::encode(p.id.0),
+            payment_hash: payment_hash_from_kind(&p.kind),
+            direction: direction_to_str(p.direction).to_string(),
+            amount_msat: p.amount_msat,
+            amount_sats: p.amount_msat.map(|m| m / MSATS_PER_SAT),
+            fee_paid_msat: p.fee_paid_msat,
+            status: status_to_str(p.status).to_string(),
+            timestamp: p.latest_update_timestamp,
+        })
+        .collect();
+
+    Json(ApiPaymentsResponse {
+        payments,
+        total_count: total_count as u64,
+    })
+}
+
+/// JSON API endpoint for aggregate payment totals across all payments.
+pub async fn api_payments_summary(State(state): State<AppState>) -> Json<ApiPaymentsSummaryResponse> {
+    // Fetch all payments (skip 0, take usize::MAX) to compute totals.
+    let (all_payments, total_count) =
+        get_paginated_payments_streaming(&state.node.inner, "all", 0, usize::MAX);
+
+    let mut total_sent_sats: u64 = 0;
+    let mut total_received_sats: u64 = 0;
+
+    for p in &all_payments {
+        // Only count succeeded payments towards sent/received totals.
+        if p.status != PaymentStatus::Succeeded {
+            continue;
+        }
+        let amount_sats = p.amount_msat.unwrap_or(0) / MSATS_PER_SAT;
+        match p.direction {
+            PaymentDirection::Outbound => {
+                let fee_sats = p.fee_paid_msat.unwrap_or(0) / MSATS_PER_SAT;
+                total_sent_sats = total_sent_sats.saturating_add(amount_sats + fee_sats);
+            }
+            PaymentDirection::Inbound => {
+                total_received_sats = total_received_sats.saturating_add(amount_sats);
+            }
+        }
+    }
+
+    Json(ApiPaymentsSummaryResponse {
+        total_sent_sats,
+        total_received_sats,
+        count: total_count as u64,
+    })
 }
 
 #[derive(Debug, Deserialize)]

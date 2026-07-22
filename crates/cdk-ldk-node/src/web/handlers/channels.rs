@@ -77,6 +77,29 @@ pub struct ApiErrorResponse {
     pub error: String,
 }
 
+/// Peer info for API response.
+#[derive(Serialize)]
+pub struct ApiPeerInfo {
+    pub node_id: String,
+    pub address: String,
+    pub is_connected: bool,
+}
+
+/// Request body for closing a channel.
+#[derive(Deserialize)]
+pub struct ApiCloseChannelRequest {
+    pub user_channel_id: String,
+    pub counterparty_node_id: String,
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// Response for closing a channel.
+#[derive(Serialize)]
+pub struct ApiCloseChannelResponse {
+    pub success: bool,
+}
+
 // ============ JSON API Endpoints ============
 
 /// Parse a peer address string in format "pubkey@host:port"
@@ -177,6 +200,79 @@ pub async fn api_list_channels(
     }).collect();
 
     Json(ApiListChannelsResponse { channels: channel_infos })
+}
+
+/// JSON API endpoint to list connected peers.
+pub async fn api_list_peers(State(state): State<AppState>) -> Json<Vec<ApiPeerInfo>> {
+    let peers = state.node.inner.list_peers();
+
+    let peer_infos: Vec<ApiPeerInfo> = peers
+        .iter()
+        .map(|p| ApiPeerInfo {
+            node_id: p.node_id.to_string(),
+            address: p.address.to_string(),
+            is_connected: p.is_connected,
+        })
+        .collect();
+
+    Json(peer_infos)
+}
+
+/// JSON API endpoint to close a channel (cooperative or force close).
+pub async fn api_close_channel(
+    State(state): State<AppState>,
+    Json(req): Json<ApiCloseChannelRequest>,
+) -> Result<Json<ApiCloseChannelResponse>, (StatusCode, Json<ApiErrorResponse>)> {
+    let node_pubkey = PublicKey::from_str(&req.counterparty_node_id).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ApiErrorResponse {
+                error: format!("Invalid counterparty_node_id: {}", e),
+            }),
+        )
+    })?;
+
+    let channel_id: u128 = req.user_channel_id.parse().map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ApiErrorResponse {
+                error: format!("Invalid user_channel_id: {}", e),
+            }),
+        )
+    })?;
+
+    let user_channel_id = UserChannelId(channel_id);
+
+    let result = if req.force {
+        tracing::warn!(
+            "API: Force closing channel {} with {}",
+            channel_id,
+            node_pubkey
+        );
+        state
+            .node
+            .inner
+            .force_close_channel(&user_channel_id, node_pubkey, None)
+    } else {
+        tracing::info!(
+            "API: Cooperatively closing channel {} with {}",
+            channel_id,
+            node_pubkey
+        );
+        state.node.inner.close_channel(&user_channel_id, node_pubkey)
+    };
+
+    result.map_err(|e| {
+        tracing::error!("API: Failed to close channel {}: {}", channel_id, e);
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ApiErrorResponse {
+                error: format!("Failed to close channel: {}", e),
+            }),
+        )
+    })?;
+
+    Ok(Json(ApiCloseChannelResponse { success: true }))
 }
 
 // ============ HTML Form Types ============

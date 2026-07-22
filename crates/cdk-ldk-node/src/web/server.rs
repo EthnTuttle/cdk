@@ -6,8 +6,9 @@ use axum::{middleware, Router};
 
 use crate::web::csrf::ensure_csrf_token;
 use crate::web::handlers::{
-    api_connect_peer, api_get_address, api_get_balance, api_get_status, api_list_channels,
-    api_open_channel, balance_page, channels_page, close_channel_page, dashboard,
+    api_close_channel, api_connect_peer, api_get_address, api_get_balance, api_get_status,
+    api_list_channels, api_list_payments, api_list_peers, api_open_channel, api_payments_summary,
+    api_send_onchain, balance_page, channels_page, close_channel_page, dashboard,
     force_close_channel_page, get_new_address, invoices_page, onchain_confirm_page, onchain_page,
     open_channel_page, payments_page, post_close_channel, post_confirm_onchain, post_create_bolt11,
     post_create_bolt12, post_force_close_channel, post_open_channel, post_pay_bolt11,
@@ -37,9 +38,14 @@ impl WebServer {
             .route("/api/status", get(api_get_status))
             .route("/api/wallet/address", get(api_get_address))
             .route("/api/wallet/balance", get(api_get_balance))
+            .route("/api/wallet/send", post(api_send_onchain))
+            .route("/api/peers", get(api_list_peers))
             .route("/api/peers/connect", post(api_connect_peer))
             .route("/api/channels", get(api_list_channels))
             .route("/api/channels/open", post(api_open_channel))
+            .route("/api/channels/close", post(api_close_channel))
+            .route("/api/payments", get(api_list_payments))
+            .route("/api/payments/summary", get(api_payments_summary))
             // Dashboard
             .route("/", get(dashboard))
             // Balance and onchain operations
