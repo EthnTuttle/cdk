@@ -67,6 +67,60 @@ pub async fn api_get_status(State(state): State<AppState>) -> Json<StatusRespons
     })
 }
 
+/// Request body for the on-chain send JSON API.
+#[derive(Deserialize)]
+pub struct ApiSendOnchainRequest {
+    pub address: String,
+    pub amount_sats: u64,
+}
+
+/// Response for the on-chain send JSON API.
+#[derive(Serialize)]
+pub struct ApiSendOnchainResponse {
+    pub txid: String,
+}
+
+/// Error response for on-chain JSON API endpoints.
+#[derive(Serialize)]
+pub struct ApiOnchainErrorResponse {
+    pub error: String,
+}
+
+/// JSON API endpoint to send an on-chain payment to an address.
+pub async fn api_send_onchain(
+    State(state): State<AppState>,
+    Json(req): Json<ApiSendOnchainRequest>,
+) -> Result<Json<ApiSendOnchainResponse>, (StatusCode, Json<ApiOnchainErrorResponse>)> {
+    let address = Address::from_str(&req.address).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(ApiOnchainErrorResponse {
+                error: format!("Invalid address: {}", e),
+            }),
+        )
+    })?;
+
+    let txid = state
+        .node
+        .inner
+        .onchain_payment()
+        .send_to_address(address.assume_checked_ref(), req.amount_sats, None)
+        .map_err(|e| {
+            tracing::error!("API: Failed to send on-chain payment: {}", e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ApiOnchainErrorResponse {
+                    error: format!("Failed to send payment: {}", e),
+                }),
+            )
+        })?;
+
+    tracing::info!("API: Sent {} sats on-chain, txid={}", req.amount_sats, txid);
+    Ok(Json(ApiSendOnchainResponse {
+        txid: txid.to_string(),
+    }))
+}
+
 /// JSON API endpoint to get a new on-chain address.
 pub async fn api_get_address(State(state): State<AppState>) -> Result<Json<AddressResponse>, StatusCode> {
     let address = state
