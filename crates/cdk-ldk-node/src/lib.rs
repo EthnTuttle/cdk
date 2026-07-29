@@ -118,6 +118,7 @@ pub struct CdkLdkNodeBuilder {
     listening_addresses: Vec<SocketAddress>,
     seed: Option<Mnemonic>,
     announcement_addresses: Option<Vec<SocketAddress>>,
+    socks_proxy: Option<SocketAddr>,
 }
 
 impl CdkLdkNodeBuilder {
@@ -140,6 +141,7 @@ impl CdkLdkNodeBuilder {
             seed: None,
             announcement_addresses: None,
             log_dir_path: None,
+            socks_proxy: None,
         }
     }
 
@@ -156,6 +158,13 @@ impl CdkLdkNodeBuilder {
     /// Configures the [`CdkLdkNode`] to use announce this address to the lightning network
     pub fn with_log_dir_path(mut self, log_dir_path: String) -> Self {
         self.log_dir_path = Some(log_dir_path);
+        self
+    }
+
+    /// Configures a SOCKS5 proxy (e.g. a Tor daemon at `127.0.0.1:9050`) through which
+    /// outbound connections to Tor v3 (`.onion`) peers are dialed. Clearnet peers dial directly.
+    pub fn with_socks_proxy(mut self, socks_proxy: SocketAddr) -> Self {
+        self.socks_proxy = Some(socks_proxy);
         self
     }
 
@@ -207,6 +216,10 @@ impl CdkLdkNodeBuilder {
         // set the announcement addresses
         if let Some(announcement_addresses) = self.announcement_addresses {
             ldk.set_announcement_addresses(announcement_addresses)?;
+        }
+        // set the SOCKS5 proxy for dialing Tor onion peers
+        if let Some(socks_proxy) = self.socks_proxy {
+            ldk.set_socks_proxy(socks_proxy);
         }
 
         let node = ldk.build()?;
