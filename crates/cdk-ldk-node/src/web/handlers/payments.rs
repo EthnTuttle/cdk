@@ -36,7 +36,7 @@ pub struct PaymentsQuery {
 pub struct ApiPaymentsQuery {
     pub page: Option<u32>,
     pub per_page: Option<u32>,
-    /// Direction filter: "all" (default), "incoming", or "outgoing".
+    /// Filter: "all" (default), "incoming", "outgoing", or "failed".
     pub filter: Option<String>,
 }
 
@@ -111,10 +111,12 @@ pub async fn api_list_payments(
     let page = query.page.unwrap_or(1).max(1) as usize;
     // Clamp per_page like the HTML handler to avoid an unbounded offset overflow.
     let per_page = (query.per_page.unwrap_or(25).max(1) as usize).min(100);
-    // Only "incoming"/"outgoing" are recognized filters; anything else = all.
+    // Recognized filters: "incoming"/"outgoing" (direction) and "failed"
+    // (status); anything else = all.
     let filter = match query.filter.as_deref() {
         Some("incoming") => "incoming",
         Some("outgoing") => "outgoing",
+        Some("failed") => "failed",
         _ => "all",
     };
     let skip = (page - 1).saturating_mul(per_page);
