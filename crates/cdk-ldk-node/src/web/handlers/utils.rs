@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ldk_node::payment::PaymentDirection;
+use ldk_node::payment::{PaymentDirection, PaymentStatus};
 use serde::Deserialize;
 
 use crate::CdkLdkNode;
@@ -60,6 +60,9 @@ pub fn get_paginated_payments_streaming(
         }
         "outgoing" => {
             |p: &&ldk_node::payment::PaymentDetails| p.direction == PaymentDirection::Outbound
+        }
+        "failed" => {
+            |p: &&ldk_node::payment::PaymentDetails| p.status == PaymentStatus::Failed
         }
         _ => |_: &&ldk_node::payment::PaymentDetails| true,
     };
