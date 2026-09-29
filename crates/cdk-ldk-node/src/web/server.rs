@@ -5,6 +5,7 @@ use axum::routing::{get, post};
 use axum::{middleware, Router};
 
 use crate::web::csrf::ensure_csrf_token;
+use crate::web::guard::{guard_request, HostPolicy};
 use crate::web::handlers::{
     api_close_channel, api_connect_peer, api_get_address, api_get_balance, api_get_status,
     api_list_channels, api_list_payments, api_list_peers, api_open_channel, api_payments_summary,
@@ -26,7 +27,8 @@ impl WebServer {
         Self { node }
     }
 
-    pub fn create_router(&self) -> Router {
+    /// Build the router, accepting `Host` values allowed by `host_policy`.
+    pub fn create_router(&self, host_policy: HostPolicy) -> Router {
         let state = AppState {
             node: self.node.clone(),
         };
@@ -77,11 +79,13 @@ impl WebServer {
             // Static files - now embedded
             .route("/static/{*file}", get(static_handler))
             .layer(middleware::from_fn(ensure_csrf_token))
+            // Outermost: reject forged browser requests before anything runs.
+            .layer(middleware::from_fn_with_state(host_policy, guard_request))
             .with_state(state)
     }
 
     pub async fn serve(&self, addr: SocketAddr) -> Result<(), Box<dyn std::error::Error>> {
-        let app = self.create_router();
+        let app = self.create_router(HostPolicy::for_bind_addr(addr));
 
         tracing::info!("Starting web server on {}", addr);
         let listener = tokio::net::TcpListener::bind(addr).await?;
